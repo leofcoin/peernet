@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { homedir } from 'node:os'
@@ -16,6 +17,21 @@ const swarmManifest = JSON.parse(await readFile(new URL('../package.json', swarm
 const { default: Swarm } = await import('@netpeer/swarm/client')
 assert.equal(typeof Swarm, 'function')
 assert.equal(Swarm.discoveryProtocolVersion, 3, 'installed Swarm must support app-ID discovery')
+// The published tarball must resolve the provider through the installed SDK.
+const seed = randomBytes(32)
+try {
+  const session = await Peernet.createPqSession(seed, { allowExperimental: true })
+  try {
+    assert.ok(Peernet.isPqSession(session))
+    assert.equal(session.security.mode, 'required-pq')
+    assert.equal(session.routingId, session.security.provider.peerId)
+  } finally {
+    session.destroy()
+  }
+  assert.equal(Peernet.isPqSession(session), false)
+} finally {
+  seed.fill(0)
+}
 assert.equal(typeof PeernetArchiveMode, 'function')
 const peer = await new Peernet({
   network: createNetwork(PEERNET_APP_ID,'peach'), protocolVersion: '0.4.0', stars: [],
