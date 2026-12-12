@@ -85,7 +85,7 @@ export default class Peernet {
   autoStart: boolean = true
   #starting: boolean = false
   #started: boolean = false
-  requestProtos = {}
+  requestProtos = Object.create(null)
   _messageHandler: MessageHandler
   _peerHandler: PeerDiscovery
   protos: {}
@@ -405,7 +405,7 @@ export default class Peernet {
 
     if (store) {
       store = globalThis[`${store}Store`]
-      has = store.private ? false : await store.has(hash)
+      has = !store || store.private ? false : await store.has(hash)
     } else {
       has = await this.has(hash)
     }
@@ -960,16 +960,18 @@ export default class Peernet {
       }
     } catch (error) {
       console.error('handleData: error', error)
-      return this.requestData(hash, store)
+      // Serving a local miss must never recursively request the same data.
     }
   }
 
   async handleRequest(peer, id, proto) {
-    const method = this.requestProtos[proto.decoded.request]
+    const name = proto.decoded.request
+    if (typeof name !== 'string' || !Object.hasOwn(this.requestProtos, name)) return
+    const method = this.requestProtos[name]
     if (method) {
       const data = await method(proto.decoded.requested)
       const node = await this.prepareMessage(data)
-      this.sendMessage(peer, id, node.encoded)
+      await this.sendMessage(peer, id, node.encoded)
     }
   }
 
@@ -1020,15 +1022,15 @@ export default class Peernet {
     this.bw.down += proto.encoded.length
     switch (proto.name) {
       case 'peernet-dht': {
-        this.handleDHT(peer, id, proto)
+        await this.handleDHT(peer, id, proto).catch(error => debug('peer handler failed', error))
         break
       }
       case 'peernet-data': {
-        this.handleData(peer, id, proto)
+        await this.handleData(peer, id, proto).catch(error => debug('peer handler failed', error))
         break
       }
       case 'peernet-request': {
-        this.handleRequest(peer, id, proto)
+        await this.handleRequest(peer, id, proto).catch(error => debug('peer handler failed', error))
         break
       }
 
@@ -1542,12 +1544,12 @@ export default class Peernet {
    */
   async publish(topic, data) {
     // globalSub.publish(topic, data)
-    const id = Math.random().toString(36).slice(-12)
+    const id = crypto.randomUUID()
     data = await new globalThis.peernet.protos['peernet-ps']({ data, topic })
     for (const [peerId, peer] of Object.entries(this.connections)) {
       if (peerId !== this.id) {
         const node = await this.prepareMessage(data)
-        this.sendMessage(peer, id, node.encoded)
+        void this.sendMessage(peer, id, node.encoded).catch(error => debug('peer publish failed', error))
       }
       // TODO: if peer subscribed
     }
