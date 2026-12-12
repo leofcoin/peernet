@@ -19,6 +19,21 @@ const localSwarmBrowser = localSwarmDir ? [{name:'local-swarm-browser-verificati
   if (id === '@netpeer/swarm/client' || id === '@netpeer/swarm/browser') return join(localSwarmDir,'browser/client.js')
   if (id === '@netpeer/swarm/namespace') return join(localSwarmDir,'namespace.js')
 }}] : []
+// Old registry versions can still build the offline/classical browser SDK.
+// Never leave an unresolved bare crypto import or substitute a legacy session.
+const browserSession = {
+  name: 'swarm-browser-session',
+  resolveId(id) {
+    if (id !== '@netpeer/swarm/pq-session') return
+    if (BuildSwarm.securityProtocolVersion !== 1) return '\0pq-unavailable'
+    return localSwarmDir ? join(localSwarmDir, 'browser/pq-session-provider.js')
+      : fileURLToPath(import.meta.resolve('@netpeer/swarm/browser/pq-session'))
+  },
+  load(id) {
+    if (id === '\0pq-unavailable')
+      return "export function createPqSessionIdentity(){throw new Error('PQ provider unavailable')} export const createPqSessionProvider = createPqSessionIdentity"
+  }
+}
 const browserCrypto = {name:'browser-wallet-crypto',resolveId(id) {
   if (id === 'crypto' || id === 'node:crypto') return fileURLToPath(new URL('./src/browser-crypto.ts',import.meta.url))
 }}
@@ -142,6 +157,7 @@ export default [
     },
     plugins: [
       browserCrypto,
+      browserSession,
       ...localSwarmBrowser,
       typescriptExtensionResolver,
       json(),

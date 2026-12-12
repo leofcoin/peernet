@@ -16,7 +16,7 @@ import { createSaveSink, pickFile, pickFiles } from './file-picker.js'
 import type { TorrentAdapter, TorrentSource } from './torrent-adapter.js'
 import { PeernetArchiveMode, type ArchiveModeOptions } from './archive.js'
 import { discoveryOptions } from './discovery-options.js'
-import { validateSessionSecurity } from './session-security.js'
+import { createPqSession, isPqSession, validateSessionSecurity } from './session-security.js'
 export { createNetwork, PEERNET_APP_ID } from './discovery-options.js'
 
 const DEFAULT_CHUNK_SIZE = 256 * 1024
@@ -58,6 +58,8 @@ const debug = createDebugger('peernet')
  */
 export default class Peernet {
   static readonly discoveryProtocolVersion = 3
+  static readonly createPqSession = createPqSession
+  static readonly isPqSession = isPqSession
   storePrefix: string
   root: string
   identity: Identity
@@ -73,7 +75,7 @@ export default class Peernet {
   network: string
   stars: string[]
   transport
-  security: unknown
+  readonly security: unknown
   readonly namespace: Readonly<{network:string;protocolVersion:string;chainId?:string}>
   bw: {
     up: number
@@ -126,6 +128,14 @@ export default class Peernet {
     if (options.routingId !== undefined && (typeof options.routingId !== 'string' || !options.routingId.trim()))
       throw new TypeError('routingId must be a non-empty string')
     this.routingId = options.routingId?.trim()
+    if (this.security) {
+      const boundId = (this.security as { provider: { peerId?: string } }).provider.peerId
+      if (boundId !== undefined && boundId !== this.routingId)
+        throw new Error('PQ provider and routingId must match')
+      Object.freeze(this.security)
+      for (const name of ['security', 'routingId', 'namespace'])
+        Object.defineProperty(this, name, { writable: false, configurable: false })
+    }
     this.autoStart = options.autoStart === undefined ? true : options.autoStart
     this.stars = options.stars
     this.transport = options.transport

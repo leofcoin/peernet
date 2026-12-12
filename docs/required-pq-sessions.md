@@ -7,9 +7,19 @@ Swarm must expose `securityProtocolVersion === 1`; an older installed version
 is rejected, not silently used as plaintext fallback. Default legacy behavior
 is unchanged when no security config is given.
 
-This is integration plumbing only. It does not create cryptographic keys,
-implement a reviewed handshake, select a trust policy or make an application
-post-quantum secure. No concrete PQ provider is included. Do not release a
-server-wide PQ upgrade on this basis. Swarm's required-session documentation
-specifies the provider and review requirements; Leofcoin's network activation
-guard must remain until the actual provider and multi-node tests are complete.
+With a matching Swarm build including SPQ/1, create a session configuration
+using the same Peernet class that will construct the node:
+
+```js
+const session = await Peernet.createPqSession(hostSeed, { allowExperimental: true })
+const peer = await new Peernet({ ...options, routingId: session.routingId, security: session.security })
+// On shutdown, close peer.client and call session.destroy().
+```
+
+Use an independent, persistent 32-byte random host seed from a private
+credential store, not wallet key material. Clear the caller's buffer after use.
+Never pass the seed in discovery options. The routing ID identifies the session
+signer, not a validator. Destroying the signer does not close live connections.
+Browser builds must be built against the new Swarm as well. A missing provider
+is a startup error. SPQ/1 is experimental and unaudited; use only for isolated
+testing. See Swarm's spq-handshake.md for protocol limits and assumptions.
