@@ -25,7 +25,7 @@ const options = {
   autoStart: false
 }
 
-const password = 'password'
+const password = 'test-only-peernet-password'
 const peernet = await new Peernet(options, password)
 const execFileAsync = promisify(execFile)
 
@@ -449,7 +449,7 @@ test('identity signatures authenticate the selected account', async () => {
 
 test('legacy account(0)/address(0) identities keep their original signer', async () => {
   const wallet = new MultiWallet(peernet.identity.network)
-  await wallet.generate()
+  await wallet.generate('test-only-legacy-passphrase')
   const legacyAccount = wallet.account(0)
   const external = await legacyAccount.external(0)
   const internal = await legacyAccount.internal(0)

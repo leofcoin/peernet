@@ -33,8 +33,11 @@ or an injected `identity` provider. The generic default root is now
 existing `root` and identity provider when upgrading; nothing migrates, resets
 or overwrites stored wallets automatically. Non-chain apps omit `chainId`.
 
-Deploy Swarm/Star 0.11 first. Peernet 4 requires `@netpeer/swarm@^0.11.0`;
-rebuild/publish both runtimes before upgrading the chain and launcher.
+Peernet 4.2 requires `@netpeer/swarm@^0.12.0`. Publish Swarm first, then
+Peernet, before upgrading the chain and launcher. Star discovery still uses
+app-ID protocol 3; discovery alone does not establish an SPQ session.
+Use `Peernet.createPqSession(seed, { allowExperimental: true })` only on
+private experimental networks. Required sessions do not fall back to plaintext.
 The `release.yml` workflow stages the tested npm package with provenance. A
 maintainer approves it in npm's Staged Packages tab with 2FA. It never approves
 its own stage or needs direct-publish permission. Approve Swarm before building

@@ -16,6 +16,7 @@ import { createSaveSink, pickFile, pickFiles } from './file-picker.js'
 import type { TorrentAdapter, TorrentSource } from './torrent-adapter.js'
 import { PeernetArchiveMode, type ArchiveModeOptions } from './archive.js'
 import { discoveryOptions } from './discovery-options.js'
+import { createPqSession, isPqSession, validateSessionSecurity } from './session-security.js'
 export { createNetwork, PEERNET_APP_ID } from './discovery-options.js'
 
 const DEFAULT_CHUNK_SIZE = 256 * 1024
@@ -57,6 +58,8 @@ const debug = createDebugger('peernet')
  */
 export default class Peernet {
   static readonly discoveryProtocolVersion = 3
+  static readonly createPqSession = createPqSession
+  static readonly isPqSession = isPqSession
   storePrefix: string
   root: string
   identity: Identity
@@ -72,6 +75,7 @@ export default class Peernet {
   network: string
   stars: string[]
   transport
+  readonly security: unknown
   readonly namespace: Readonly<{network:string;protocolVersion:string;chainId?:string}>
   bw: {
     up: number
@@ -81,7 +85,7 @@ export default class Peernet {
   autoStart: boolean = true
   #starting: boolean = false
   #started: boolean = false
-  requestProtos = {}
+  requestProtos = Object.create(null)
   _messageHandler: MessageHandler
   _peerHandler: PeerDiscovery
   protos: {}
@@ -115,6 +119,7 @@ export default class Peernet {
    * const peernet = new Peernet({network: createNetwork(APP_ID, 'public'), protocolVersion: '1'});
    */
   constructor(options, password) {
+    this.security = validateSessionSecurity(options.security)
     /**
      * @property {String} network - current network
      */
@@ -123,6 +128,14 @@ export default class Peernet {
     if (options.routingId !== undefined && (typeof options.routingId !== 'string' || !options.routingId.trim()))
       throw new TypeError('routingId must be a non-empty string')
     this.routingId = options.routingId?.trim()
+    if (this.security) {
+      const boundId = (this.security as { provider: { peerId?: string } }).provider.peerId
+      if (boundId !== undefined && boundId !== this.routingId)
+        throw new Error('PQ provider and routingId must match')
+      Object.freeze(this.security)
+      for (const name of ['security', 'routingId', 'namespace'])
+        Object.defineProperty(this, name, { writable: false, configurable: false })
+    }
     this.autoStart = options.autoStart === undefined ? true : options.autoStart
     this.stars = options.stars
     this.transport = options.transport
@@ -331,11 +344,14 @@ export default class Peernet {
       const importee = await import('@netpeer/swarm/client')
       if ((importee.default as any).discoveryProtocolVersion !== 3)
         throw new Error('This Peernet requires a multiplexed Star-enabled @netpeer/swarm release; refusing unscoped discovery')
+      if (this.security && (importee.default as any).securityProtocolVersion !== 1)
+        throw new Error('Required PQ session boundary is unavailable in this Swarm version; refusing plaintext fallback')
       this.client = new importee.default({
         peerId: this.id,
         ...this.namespace,
         stars: this.stars,
-        transport: this.transport
+        transport: this.transport,
+        ...(this.security ? { security: this.security } : {})
       })
       await (this.client as any).ready
       this.#started = true
@@ -389,7 +405,7 @@ export default class Peernet {
 
     if (store) {
       store = globalThis[`${store}Store`]
-      has = store.private ? false : await store.has(hash)
+      has = !store || store.private ? false : await store.has(hash)
     } else {
       has = await this.has(hash)
     }
@@ -944,16 +960,18 @@ export default class Peernet {
       }
     } catch (error) {
       console.error('handleData: error', error)
-      return this.requestData(hash, store)
+      // Serving a local miss must never recursively request the same data.
     }
   }
 
   async handleRequest(peer, id, proto) {
-    const method = this.requestProtos[proto.decoded.request]
+    const name = proto.decoded.request
+    if (typeof name !== 'string' || !Object.hasOwn(this.requestProtos, name)) return
+    const method = this.requestProtos[name]
     if (method) {
       const data = await method(proto.decoded.requested)
       const node = await this.prepareMessage(data)
-      this.sendMessage(peer, id, node.encoded)
+      await this.sendMessage(peer, id, node.encoded)
     }
   }
 
@@ -1004,15 +1022,15 @@ export default class Peernet {
     this.bw.down += proto.encoded.length
     switch (proto.name) {
       case 'peernet-dht': {
-        this.handleDHT(peer, id, proto)
+        await this.handleDHT(peer, id, proto).catch(error => debug('peer handler failed', error))
         break
       }
       case 'peernet-data': {
-        this.handleData(peer, id, proto)
+        await this.handleData(peer, id, proto).catch(error => debug('peer handler failed', error))
         break
       }
       case 'peernet-request': {
-        this.handleRequest(peer, id, proto)
+        await this.handleRequest(peer, id, proto).catch(error => debug('peer handler failed', error))
         break
       }
 
@@ -1526,12 +1544,12 @@ export default class Peernet {
    */
   async publish(topic, data) {
     // globalSub.publish(topic, data)
-    const id = Math.random().toString(36).slice(-12)
+    const id = crypto.randomUUID()
     data = await new globalThis.peernet.protos['peernet-ps']({ data, topic })
     for (const [peerId, peer] of Object.entries(this.connections)) {
       if (peerId !== this.id) {
         const node = await this.prepareMessage(data)
-        this.sendMessage(peer, id, node.encoded)
+        void this.sendMessage(peer, id, node.encoded).catch(error => debug('peer publish failed', error))
       }
       // TODO: if peer subscribed
     }
