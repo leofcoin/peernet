@@ -16,6 +16,7 @@ import { createSaveSink, pickFile, pickFiles } from './file-picker.js'
 import type { TorrentAdapter, TorrentSource } from './torrent-adapter.js'
 import { PeernetArchiveMode, type ArchiveModeOptions } from './archive.js'
 import { discoveryOptions } from './discovery-options.js'
+import { validateSessionSecurity } from './session-security.js'
 export { createNetwork, PEERNET_APP_ID } from './discovery-options.js'
 
 const DEFAULT_CHUNK_SIZE = 256 * 1024
@@ -72,6 +73,7 @@ export default class Peernet {
   network: string
   stars: string[]
   transport
+  security: unknown
   readonly namespace: Readonly<{network:string;protocolVersion:string;chainId?:string}>
   bw: {
     up: number
@@ -115,6 +117,7 @@ export default class Peernet {
    * const peernet = new Peernet({network: createNetwork(APP_ID, 'public'), protocolVersion: '1'});
    */
   constructor(options, password) {
+    this.security = validateSessionSecurity(options.security)
     /**
      * @property {String} network - current network
      */
@@ -331,11 +334,14 @@ export default class Peernet {
       const importee = await import('@netpeer/swarm/client')
       if ((importee.default as any).discoveryProtocolVersion !== 3)
         throw new Error('This Peernet requires a multiplexed Star-enabled @netpeer/swarm release; refusing unscoped discovery')
+      if (this.security && (importee.default as any).securityProtocolVersion !== 1)
+        throw new Error('Required PQ session boundary is unavailable in this Swarm version; refusing plaintext fallback')
       this.client = new importee.default({
         peerId: this.id,
         ...this.namespace,
         stars: this.stars,
-        transport: this.transport
+        transport: this.transport,
+        ...(this.security ? { security: this.security } : {})
       })
       await (this.client as any).ready
       this.#started = true
