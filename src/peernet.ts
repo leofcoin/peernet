@@ -8,14 +8,15 @@ import dataHandler from './handlers/data.js'
 import { dhtError, nothingFoundError } from './errors/errors.js'
 import { Storage as LeofcoinStorageClass } from '@leofcoin/storage'
 import { utils as codecUtils } from '@leofcoin/codecs'
-import Identity from './identity.js'
-import swarm from '@netpeer/swarm/client'
+import type Identity from './identity.js'
+import type swarm from '@netpeer/swarm/client'
 import FileTransfer from './file-transfer.js'
 import { ByteSink, ByteSource, FileStreamProgress, fixedSizeChunks, writeFileStream } from './file-stream.js'
 import { createSaveSink, pickFile, pickFiles } from './file-picker.js'
 import type { TorrentAdapter, TorrentSource } from './torrent-adapter.js'
 import { PeernetArchiveMode, type ArchiveModeOptions } from './archive.js'
 import { discoveryOptions } from './discovery-options.js'
+import { namespaceKey } from '@netpeer/swarm/namespace'
 export { createNetwork, PEERNET_APP_ID } from './discovery-options.js'
 
 const DEFAULT_CHUNK_SIZE = 256 * 1024
@@ -57,6 +58,10 @@ const debug = createDebugger('peernet')
  */
 export default class Peernet {
   static readonly discoveryProtocolVersion = 3
+  static readonly pqTransportVersion = 1
+  static readonly pqLeaseAdmissionVersion = 1
+  #nativePqRequested: boolean
+  #pqDiscoveryDirectory?: import('@netpeer/swarm/pq-discovery').PqDiscoveryDirectory
   storePrefix: string
   root: string
   identity: Identity
@@ -126,8 +131,23 @@ export default class Peernet {
     this.autoStart = options.autoStart === undefined ? true : options.autoStart
     this.stars = options.stars
     this.transport = options.transport
+    this.#nativePqRequested = options.transport?.kind === 'pq-tls'
+    if(options.pqDiscoveryDirectory!==undefined){
+      if(!this.#nativePqRequested||!options.pqDiscoveryDirectory||typeof options.pqDiscoveryDirectory.assertCurrentCertificate!=='function'||
+        namespaceKey(options.pqDiscoveryDirectory.namespace)!==namespaceKey(this.namespace))
+        throw new Error('PQ lease admission requires explicit native PQ TLS and a trusted directory')
+      this.#pqDiscoveryDirectory=options.pqDiscoveryDirectory
+    }
+    if (this.#nativePqRequested) {
+      if (typeof globalThis.window !== 'undefined' || !globalThis.process?.versions?.node)
+        throw new Error('Pinned PQ TLS is Node-only; no browser fallback is permitted')
+      if (!options.identity || typeof options.identity.load !== 'function')
+        throw new Error('Pinned PQ TLS requires an explicit identity; no legacy wallet fallback')
+      if (!Array.isArray(this.stars) || this.stars.length !== 0)
+        throw new Error('Pinned PQ TLS requires explicit empty stars; no discovery/fallback')
+    } else if (options.transport?.pqTls !== undefined) throw new Error('Explicit pq-tls transport kind required')
     this.protocolVersion = this.namespace.protocolVersion
-    this.identity = options.identity ?? new Identity('leofcoin')
+    this.identity = options.identity
     this.blockChunkSize = options.blockChunkSize ?? DEFAULT_BLOCK_CHUNK_SIZE
     this.blockChunkThreshold = options.blockChunkThreshold ?? DEFAULT_BLOCK_CHUNK_THRESHOLD
     this.transferConcurrency = options.transferConcurrency ?? DEFAULT_TRANSFER_CONCURRENCY
@@ -156,6 +176,8 @@ export default class Peernet {
     // @ts-ignore
     return this._init(options, password)
   }
+
+  get nativePqTransportReady() { return this.#nativePqRequested && this.#started }
 
   get id() {
     return this.routingId || this.identity.id
@@ -256,7 +278,14 @@ export default class Peernet {
     options: { storePrefix?: string; root?: string; freshIdentity?: boolean },
     password: string
   ): Promise<Peernet> {
-    await getAddress()
+    if (this.identity == null) {
+      // Only an explicitly non-native transport may construct the classical
+      // convenience identity. Never evaluate that module in an injected PQ run.
+      if (this.#nativePqRequested) throw new Error('Pinned PQ TLS requires an explicit identity; no legacy wallet fallback')
+      const {default: Identity} = await import('./identity.js')
+      this.identity = new Identity('leofcoin')
+    }
+    if (!this.#nativePqRequested) await getAddress()
     this.storePrefix = options.storePrefix
     this.root = options.root
 
@@ -302,8 +331,9 @@ export default class Peernet {
 
     this._messageHandler = new MessageHandler(this.network)
 
-    const { daemon, environment } = await target()
-    this.hasDaemon = daemon
+    // A private pinned mesh must not consult a running local daemon or
+    // external IP/geolocation service; its own isolated stores are authoritative.
+    this.hasDaemon = this.#nativePqRequested ? false : (await target()).daemon
 
     for (const store of this.defaultStores) {
       await this.addStore(store, options.storePrefix, options.root)
@@ -328,15 +358,25 @@ export default class Peernet {
 
     this.#starting = true
     try {
-      const importee = await import('@netpeer/swarm/client')
-      if ((importee.default as any).discoveryProtocolVersion !== 3)
-        throw new Error('This Peernet requires a multiplexed Star-enabled @netpeer/swarm release; refusing unscoped discovery')
-      this.client = new importee.default({
-        peerId: this.id,
-        ...this.namespace,
-        stars: this.stars,
-        transport: this.transport
-      })
+      if (this.#nativePqRequested) {
+        // Explicit native mode never loads the Star client or negotiates a
+        // fallback transport. Missing compatible Swarm code is a hard error.
+        const { default: PinnedClient } = await import('@netpeer/swarm/pq-tls')
+        if (PinnedClient.pqTransportVersion !== 1) throw new Error('Install compatible pinned PQ TLS Swarm')
+        if(this.#pqDiscoveryDirectory&&PinnedClient.pqLeaseAdmissionVersion!==1)throw new Error('Install compatible PQ lease admission Swarm; no static fallback')
+        this.client = new PinnedClient({peerId:this.id,...this.namespace,stars:this.stars,transport:this.transport} as any,this.#pqDiscoveryDirectory) as unknown as swarm
+      } else {
+        if (this.transport?.kind === 'pq-tls') throw new Error('Cannot switch into pinned PQ TLS after construction')
+        const importee = await import('@netpeer/swarm/client')
+        if ((importee.default as any).discoveryProtocolVersion !== 3)
+          throw new Error('This Peernet requires a multiplexed Star-enabled @netpeer/swarm release; refusing unscoped discovery')
+        this.client = new importee.default({
+          peerId: this.id,
+          ...this.namespace,
+          stars: this.stars,
+          transport: this.transport
+        })
+      }
       await (this.client as any).ready
       this.#started = true
     } finally { this.#starting = false }
@@ -362,6 +402,7 @@ export default class Peernet {
       this.bw.up += data.length
       return id
     } else {
+      if (this.#nativePqRequested) throw new Error('Pinned PQ TLS peer disconnected before send')
       return new Promise((resolve, reject) => {
         const onError = (error) => {
           this.removePeer(peer)
@@ -400,7 +441,7 @@ export default class Peernet {
     })
     const node = await this.prepareMessage(data)
 
-    this.sendMessage(peer, id, node.encoded)
+    await this.sendMessage(peer, id, node.encoded)
   }
 
   /**
@@ -953,7 +994,7 @@ export default class Peernet {
     if (method) {
       const data = await method(proto.decoded.requested)
       const node = await this.prepareMessage(data)
-      this.sendMessage(peer, id, node.encoded)
+      await this.sendMessage(peer, id, node.encoded)
     }
   }
 
@@ -1004,15 +1045,15 @@ export default class Peernet {
     this.bw.down += proto.encoded.length
     switch (proto.name) {
       case 'peernet-dht': {
-        this.handleDHT(peer, id, proto)
+        await this.handleDHT(peer, id, proto)
         break
       }
       case 'peernet-data': {
-        this.handleData(peer, id, proto)
+        await this.handleData(peer, id, proto)
         break
       }
       case 'peernet-request': {
-        this.handleRequest(peer, id, proto)
+        await this.handleRequest(peer, id, proto)
         break
       }
 
@@ -1192,7 +1233,7 @@ export default class Peernet {
       })
       let closestPeer: DHTProvider =
         options.providerIndex === undefined
-          ? await this.dht.closestPeer(providerValues)
+          ? this.#nativePqRequested ? rankedProviders[0] : await this.dht.closestPeer(providerValues)
           : rankedProviders[options.providerIndex % rankedProviders.length]
       // fallback to first provider if no closest peer found
       if (!closestPeer || !closestPeer.id) closestPeer = Object.values(providers)[0]
@@ -1528,13 +1569,17 @@ export default class Peernet {
     // globalSub.publish(topic, data)
     const id = Math.random().toString(36).slice(-12)
     data = await new globalThis.peernet.protos['peernet-ps']({ data, topic })
+    const writes: Promise<unknown>[] = []
     for (const [peerId, peer] of Object.entries(this.connections)) {
       if (peerId !== this.id) {
         const node = await this.prepareMessage(data)
-        this.sendMessage(peer, id, node.encoded)
+        const write = this.sendMessage(peer, id, node.encoded)
+        if (this.#nativePqRequested) { void write.catch(() => {}); writes.push(write) }
+        else void write.catch(error => debug('peer publication failed', error))
       }
       // TODO: if peer subscribed
     }
+    if (this.#nativePqRequested) await Promise.all(writes)
   }
 
   // createHash(data, name) {

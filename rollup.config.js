@@ -23,8 +23,34 @@ const browserCrypto = {name:'browser-wallet-crypto',resolveId(id) {
   if (id === 'crypto' || id === 'node:crypto') return fileURLToPath(new URL('./src/browser-crypto.ts',import.meta.url))
 }}
 
+// A supplied identity must not evaluate the default classical wallet module.
+// Check the actual emitted static chunk closure, including bundled modules.
+// Dynamic imports may still implement the explicitly classical path.
+const assertNoEagerLegacyIdentity = () => ({
+  name: 'assert-no-eager-legacy-identity',
+  generateBundle(_output, bundle) {
+    const roots=Object.values(bundle).filter(chunk=>chunk.type==='chunk'&&chunk.isEntry&&chunk.facadeModuleId?.endsWith('/src/peernet.ts'))
+    if(roots.length!==1)this.error('Expected Peernet entry for static wallet isolation check')
+    const forbidden=id=>/(?:^|\/)(?:@leofcoin\/(?:multi-wallet|generate-account|identity-utils)|multi-signature)(?:\/|$)/.test(id)||
+      id.endsWith('/src/identity.ts')||id.endsWith('/src/identity.js')
+    const seen=new Set()
+    const visit=name=>{
+      if(seen.has(name))return
+      seen.add(name)
+      const chunk=bundle[name]
+      if(!chunk||chunk.type!=='chunk') {
+        if(forbidden(name))this.error('Eager classical wallet import in Peernet: '+name)
+        return
+      }
+      for(const module of Object.keys(chunk.modules))if(forbidden(module))this.error('Eager classical wallet module in Peernet: '+module)
+      for(const dependency of chunk.imports)visit(dependency)
+    }
+    visit(roots[0].fileName)
+  }
+})
+
 const toPosix = (value) => value.split(sep).join('/')
-const nodeOnlyTransports = new Set(['@vandeurenglenn/wrtc', '@koush/wrtc', '@fails-components/webtransport'])
+const nodeOnlyTransports = new Set(['@vandeurenglenn/wrtc', '@koush/wrtc', '@fails-components/webtransport', '@netpeer/swarm/pq-tls'])
 const nodeBuiltins = new Set(builtinModules)
 
 const walk = async (dir) => {
@@ -155,7 +181,8 @@ export default [
         mainFields: ['browser', 'module', 'main']
       }),
 
-      esbuild({ target: 'esnext' })
+      esbuild({ target: 'esnext' }),
+      assertNoEagerLegacyIdentity()
     ]
   },
   {
@@ -167,7 +194,8 @@ export default [
     },
     plugins: [
       typescriptExtensionResolver,
-      esbuild({ target: 'esnext' })
+      esbuild({ target: 'esnext' }),
+      assertNoEagerLegacyIdentity()
     ],
     external: (id) =>
       isPromptImport(id) || id === './prompts/password/browser.js' || id === './prompts/password/node.js' || id.startsWith('@netpeer/swarm/')
