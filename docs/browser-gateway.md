@@ -197,3 +197,59 @@ exposed by the normal API. Set `CHROME_BIN` to an installed executable for
 a real Chromium rendering check. Set `PEERNET_GATEWAY_PUBLIC_TEST=1` to opt
 into a real public HTTPS request to example.com through the production CLI
 gateway (no egress injection). Optional `ELECTRON_BIN` attempts the embedded browser shell qualification using a test-only loopback debugger; this remains a separate unqualified prototype gate.
+
+## Certified-contract access (experimental, native host API)
+
+The normal node can opt into a separate wallet-owned gateway application
+namespace, scoped to the exact certified H3 chain ID. Static routing invitations
+are still supported on their original application network, but the two modes
+must not be mixed. No discovery relay or routing ID grants authority in
+contract mode. A wallet owner is selected by its compact `lfc:` address;
+the independent gateway routing identity is never published in chain state.
+
+The native host imports `startNodeBrowserGateway` from
+`@leofcoin/peernet/gateway-node` and passes a private canonical node root.
+Contract access is explicit and requires all of:
+
+- `owner`: compact owner wallet address; `chainId`: exact pinned H3 chain.
+- `prove({role,localPeer,remotePeer,challenge})`: owner/client wallet creates
+  the domain-separated ML-DSA-87 proof for the exact local signer, authenticated
+  remote verifier and fresh 64-byte challenge, bound to chain and owner.
+- `verify({role,localPeer,remotePeer,challenge,proof})`: verifies the peer's
+  wallet proof and returns its derived, authenticated compact wallet address,
+  or undefined. Here the signer is **remotePeer** and verifier is
+  **localPeer**. Proofs are exactly 7,219 bytes (2,592 public key + 4,627
+  signature), never a seed, secret key or reusable bearer token.
+- `stillAllowed(account)`: returns true only for the current unexpired grant
+  and owner registration in **fresh, independently certified** state on the
+  exact chain. Required in both modes. Unknown, stale, errors or timeouts deny.
+- Client additionally supplies its own `account`. Exit does not supply an
+  account field; its wallet is `owner`.
+
+```ts
+await startNodeBrowserGateway(root, {
+  mode: 'exit', stars, contractAccess: ownerCallbacks
+})
+await startNodeBrowserGateway(root, {
+  mode: 'client', stars, contractAccess: { ...clientCallbacks, account },
+  port: 0
+})
+```
+
+Callback state and key custody belong to the normal certified-chain node, not
+Peernet. The latter sees no wallet secrets. The owner proves itself first;
+the requesting client then proves itself against a distinct one-use challenge
+on the same authenticated required-PQ session. Challenge state is bounded and
+expires after ten seconds. Discovery tries at most 48 authenticated candidate
+connections in small groups; reconnect or expired authentication requires a
+fresh proof. The provider checks permissions on every frame, closes revoked
+or stale sessions and periodically fails closed on unchecked authorizations.
+Existing stream, byte, rate and local HTTPS CONNECT limits still apply with
+account-scoped budgets in contract mode. No open proxy, direct fallback,
+backend, certificate bypass, or assertion of public anonymity.
+
+The focused `npm run test:gateway` suite uses separate real authenticated PQ
+peer processes and genuine ML-DSA-87 signatures, wrong-owner/peer/chain/replay
+and revoked/stale callback tests, a test-only pinned local TLS fixture and
+standard legacy gateway checks. End-to-end authorization against consensus
+state must also be qualified in the normal Leofcoin node before deployment.

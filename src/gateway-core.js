@@ -8,9 +8,11 @@ import {setTimeout as delay} from 'node:timers/promises'
 import Client from '@netpeer/swarm/client'
 import {createNetwork} from '@netpeer/swarm/namespace'
 import {parseHttpsAuthority,resolvePublic443,publicAddress} from './gateway-policy.js'
+import {DISCOVER,AUTH,REAUTH,validateContractAccess,exitContractAuth,clientContractAuth} from './gateway-access.js'
 
 const APP=createNetwork('64e8f72f-9f35-4bee-8b12-7cdbb1478a24','browser-gateway')
-const VERSION='https-connect-v1',SUITE='ML-KEM-1024/ML-DSA-87/HKDF-SHA512/AES-256-GCM/v1'
+const CONTRACT_APP=createNetwork('794f9338-340d-4c69-a59c-37bae4367187','contract-browser-gateway')
+const VERSION='https-connect-v1',CONTRACT_VERSION='https-connect-wallet-v1',SUITE='ML-KEM-1024/ML-DSA-87/HKDF-SHA512/AES-256-GCM/v1'
 const MAGIC=Buffer.from('PGW1'),HEADER=26,CHUNK=16384,BUFFER=131072
 const OPEN=1,PUMP=2,CLOSE=3,OK=0x81,DATA=0x82,CLOSED=0x83,DENIED=0xff
 const MAX_STREAMS=24,PER_PEER=8,MAX_STREAM_BYTES=32*1024*1024,MAX_PEER_BYTES=128*1024*1024
@@ -34,10 +36,10 @@ async function bounded(promise,ms=TIMEOUT){
 function checkStars(stars,allowLoopback){
  if(!Array.isArray(stars)||!stars.length||stars.length>3||stars.some(s=>{try{const u=new URL(s);return (u.protocol!=='wss:'&&!(allowLoopback===true&&u.protocol==='ws:'&&['127.0.0.1','localhost'].includes(u.hostname)))||u.username||u.password||u.hash}catch{return true}}))throw Error('Explicit WSS Stars required (local fixture exception only)')
 }
-export async function openGatewayLink({session,stars,allowLoopback=false}){
+export async function openGatewayLink({session,stars,allowLoopback=false,contractAccess}){
  checkStars(stars,allowLoopback)
  if(!validPeer(session?.routingId)||session?.security?.mode!=='required-pq'||session.security.provider?.suite!==SUITE||Client.securityProtocolVersion!==1||Client.discoveryProtocolVersion!==3)throw Error('Required authenticated PQ transport unavailable')
- const client=new Client({peerId:session.routingId,network:APP,protocolVersion:VERSION,stars,security:session.security,transport:allowLoopback?{kinds:['webtransport'],fallback:{enabled:true,order:['circuit'],connectTimeoutMs:500}}:{kinds:['webrtc','webtransport'],fallback:{enabled:true,order:['webrtc','webtransport','circuit'],connectTimeoutMs:1200}},retry:{retries:1,minTimeout:1000,maxTimeout:1000}})
+ const client=new Client({peerId:session.routingId,network:contractAccess?CONTRACT_APP:APP,protocolVersion:contractAccess?CONTRACT_VERSION:VERSION,...(contractAccess?{chainId:contractAccess.chainId}:{}),stars,security:session.security,transport:allowLoopback?{kinds:['webtransport'],fallback:{enabled:true,order:['circuit'],connectTimeoutMs:500}}:{kinds:['webrtc','webtransport'],fallback:{enabled:true,order:['webrtc','webtransport','circuit'],connectTimeoutMs:1200}},retry:{retries:1,minTimeout:1000,maxTimeout:1000}})
  try{await bounded(client.ready,30000);return client}catch(e){await client.close();throw e}
 }
 function queue(socket,onError){
@@ -75,13 +77,15 @@ async function dialPinned(target){
 
 /** Internal dependency injection exists only at the source test boundary.
  * The shipped entry always calls this with the native public-IP dialer. */
-export async function serveGatewayCore({session,stars,allowLoopback=false,allowPeers},egress=resolvePublic443,dial=dialPinned){
- if(!Array.isArray(allowPeers)||!allowPeers.length||allowPeers.length>MAX_ALLOW||new Set(allowPeers).size!==allowPeers.length||allowPeers.some(id=>!validPeer(id)||id===session.routingId))throw Error('Explicit unique authenticated client allowlist required')
- const allow=new Set(allowPeers),client=await openGatewayLink({session,stars,allowLoopback}),bus=globalThis.pubsub,streams=new Map(),budgets=new Map()
+export async function serveGatewayCore({session,stars,allowLoopback=false,allowPeers,contractAccess},egress=resolvePublic443,dial=dialPinned){
+ if(contractAccess){if(allowPeers!==undefined)throw Error('Choose one gateway access mode');validateContractAccess(contractAccess,'exit');contractAccess=Object.freeze({...contractAccess})}
+ else if(!Array.isArray(allowPeers)||!allowPeers.length||allowPeers.length>MAX_ALLOW||new Set(allowPeers).size!==allowPeers.length||allowPeers.some(id=>!validPeer(id)||id===session.routingId))throw Error('Explicit unique authenticated client allowlist required')
+ const allow=new Set(allowPeers),client=await openGatewayLink({session,stars,allowLoopback,contractAccess}),bus=globalThis.pubsub,streams=new Map(),budgets=new Map()
  let closed=false
  const closeStream=(key)=>{const s=streams.get(key);if(!s)return;streams.delete(key);s.socket?.destroy()}
  const current=(from,peer)=>!closed&&peer?.connected&&client.getPeer(from)===peer
- const budget=from=>{let b=budgets.get(from);if(!b){b={bytes:0,window:now(),requests:0};budgets.set(from,b)}if(now()-b.window>=1000){b.window=now();b.requests=0}return b}
+ const auth=contractAccess?exitContractAuth({access:contractAccess,localPeer:session.routingId,current,closePeerStreams:from=>{for(const [key,s] of streams)if(s.from===from)closeStream(key)}}):null
+ const budget=account=>{let b=budgets.get(account);if(!b){if(budgets.size>=128)throw Error('Gateway account quota capacity');b={bytes:0,window:now(),requests:0};budgets.set(account,b)}if(now()-b.window>=1000){b.window=now();b.requests=0}return b}
  const charge=(s,b,n)=>{if(s.bytes+n>MAX_STREAM_BYTES||b.bytes+n>MAX_PEER_BYTES)throw Error('Gateway quota exceeded');s.bytes+=n;b.bytes+=n;if(n)s.last=now()}
  const sweep=setInterval(()=>{for(const [key,s] of streams)if(!current(s.from,s.peer)||now()-s.last>IDLE||now()-s.created>LIFETIME)closeStream(key)},1000);sweep.unref()
  const receive=async({from,peer,id,data})=>{
@@ -89,27 +93,30 @@ export async function serveGatewayCore({session,stars,allowLoopback=false,allowP
   let f;try{f=decode(data)}catch{return}
   const key=from+':'+f.id.toString('hex')
   const respond=async(op,body,end)=>{if(current(from,peer))try{await bounded(peer.send(encode(op,f.id,f.seq,body,end),id))}catch{peer.destroy?.()}}
-  if(!allow.has(from)){await respond(DENIED);peer.destroy?.();return}
-  const b=budget(from);if(++b.requests>160){closeStream(key);await respond(DENIED);peer.destroy?.();return}
+  if(auth&&(f.op===DISCOVER||f.op===AUTH)){try{const result=await auth.handshake(from,peer,f);await respond(result.op,result.body,false)}catch{await respond(DENIED)}return}
+  const account=auth?await auth.account(from,peer):allow.has(from)?from:undefined
+  if(!account){await respond(auth?REAUTH:DENIED);if(!auth)peer.destroy?.();return}
+  let b;try{b=budget(account)}catch{await respond(DENIED);return}
+  if(++b.requests>160){closeStream(key);await respond(DENIED);peer.destroy?.();return}
   let s=streams.get(key)
   try{
    if(f.op===OPEN){
     if(f.seq!==0||f.end||!f.body.length||f.body.length>260||s||streams.size>=MAX_STREAMS||
-       [...streams.values()].filter(x=>x.from===from).length>=PER_PEER||b.bytes>=MAX_PEER_BYTES)throw Error('Gateway open denied')
+       [...streams.values()].filter(x=>x.account===account).length>=PER_PEER||b.bytes>=MAX_PEER_BYTES)throw Error('Gateway open denied')
     const authority=new TextDecoder('utf-8',{fatal:true}).decode(f.body)
     parseHttpsAuthority(authority)
-    s={from,peer,created:now(),last:now(),seq:0,bytes:0,busy:true,header:Buffer.alloc(0),tls:false,clientEnd:false}
+    s={from,peer,account,created:now(),last:now(),seq:0,bytes:0,busy:true,header:Buffer.alloc(0),tls:false,clientEnd:false}
     streams.set(key,s)
     const target=await bounded(egress(authority))
-    if(streams.get(key)!==s||!current(from,peer))throw Error('Gateway connection ended')
+    if(auth&&await auth.account(from,peer)!==account||streams.get(key)!==s||!current(from,peer))throw Error('Gateway connection ended')
     // Native mode returns a pinned public numeric IP. The only test injection
     // is the dial function in a synthetic fixture; the policy remains checked.
     const socket=await bounded(dial(target))
-    if(streams.get(key)!==s||!current(from,peer)){socket.destroy();throw Error('Gateway connection ended')}
+    if(auth&&await auth.account(from,peer)!==account||streams.get(key)!==s||!current(from,peer)){socket.destroy();throw Error('Gateway connection ended')}
     s.socket=socket;s.queue=queue(socket,()=>closeStream(key));s.busy=false
     await respond(OK);return
    }
-   if(!s||s.peer!==peer||s.busy||f.seq!==s.seq+1||!s.socket)throw Error('Gateway sequence denied')
+   if(!s||s.account!==account||s.peer!==peer||s.busy||f.seq!==s.seq+1||!s.socket)throw Error('Gateway sequence denied')
    s.seq=f.seq;s.busy=true
    if(f.op===CLOSE&&!f.body.length&&!f.end){closeStream(key);await respond(CLOSED);return}
    if(f.op!==PUMP||s.clientEnd&&f.body.length)throw Error('Gateway operation denied')
@@ -126,6 +133,8 @@ export async function serveGatewayCore({session,stars,allowLoopback=false,allowP
    if(f.end&&!s.clientEnd){if(!s.tls)throw Error('TLS required');s.clientEnd=true;s.socket.end()}
    const output=s.queue.take();charge(s,b,output.length)
    const end=s.queue.ended&&!s.queue.length
+   if(auth&&await auth.account(from,peer)!==account)throw Error('Gateway authorization expired')
+   if(streams.get(key)!==s||!current(from,peer))throw Error('Gateway connection ended')
    s.busy=false
    await respond(DATA,output,end)
    if(end&&s.clientEnd)closeStream(key)
@@ -141,12 +150,15 @@ export async function serveGatewayCore({session,stars,allowLoopback=false,allowP
   void receive(event).catch(()=>{}).finally(()=>{inFlight.set(peer,(inFlight.get(peer)??1)-1);totalInFlight--})
  }
  bus.subscribe('peer:data',handler)
- return {peerId:session.routingId,stats:()=>({streams:streams.size,bytes:[...budgets.values()].reduce((n,b)=>n+b.bytes,0)}),async close(){if(closed)return;closed=true;clearInterval(sweep);bus.unsubscribe('peer:data',handler);for(const key of streams.keys())closeStream(key);await client.close()}}
+ return {peerId:session.routingId,stats:()=>({streams:streams.size,bytes:[...budgets.values()].reduce((n,b)=>n+b.bytes,0)}),async close(){if(closed)return;closed=true;auth?.close();clearInterval(sweep);bus.unsubscribe('peer:data',handler);for(const key of streams.keys())closeStream(key);await client.close()}}
 }
-export async function proxyGatewayCore({session,stars,allowLoopback=false,gateway,port=0}){
- if(!validPeer(gateway)||gateway===session.routingId||!Number.isInteger(port)||port<0||port>65535)throw Error('Explicit authenticated gateway ID and valid local port required')
- const client=await openGatewayLink({session,stars,allowLoopback}),sockets=new Set(),active=new Set()
+export async function proxyGatewayCore({session,stars,allowLoopback=false,gateway,port=0,contractAccess}){
+ if(contractAccess){if(gateway!==undefined)throw Error('Choose one gateway access mode');validateContractAccess(contractAccess,'client');contractAccess=Object.freeze({...contractAccess})}
+ else if(!validPeer(gateway)||gateway===session.routingId)throw Error('Explicit authenticated gateway ID required')
+ if(!Number.isInteger(port)||port<0||port>65535)throw Error('Valid local port required')
+ const client=await openGatewayLink({session,stars,allowLoopback,contractAccess}),sockets=new Set(),active=new Set()
  let closed=false
+ const auth=contractAccess?clientContractAuth({access:contractAccess,localPeer:session.routingId,client,encode,decode}):null
  const respond=(socket,status)=>{if(!socket.destroyed)socket.end('HTTP/1.1 '+status+'\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')}
  const server=createServer({maxHeaderSize:8192,requestTimeout:10000,headersTimeout:10000},(_req,res)=>{res.writeHead(405,{'Connection':'close','Content-Length':'0'});res.end()})
  server.maxConnections=MAX_STREAMS
@@ -158,20 +170,28 @@ export async function proxyGatewayCore({session,stars,allowLoopback=false,gatewa
   let authority
   try{authority=req.url;parseHttpsAuthority(authority)}catch{respond(socket,'403 Forbidden');return}
   const task=(async()=>{
-   let accepted=false,peer,seq=0,done=false,requesting=false;const id=randomBytes(16),start=now();let last=start,bytes=0
+   let accepted=false,peer,selected,route=gateway,seq=0,done=false,requesting=false,id=randomBytes(16);const start=now();let last=start,bytes=0
    socket.once('close',()=>{done=true})
    const request=async(op,body,end)=>{
-    if(!peer?.connected||client.getPeer(gateway)!==peer)throw Error('Authenticated gateway disconnected')
+    if(!peer?.connected||client.getPeer(route)!==peer||auth&&op!==CLOSE&&!await auth.permitted(selected)){auth?.invalidate(selected);throw Error('Authenticated gateway disconnected or authorization expired')}
     requesting=true
-    try{const r=decode(await bounded(peer.request(encode(op,id,seq,body,end))));if(client.getPeer(gateway)!==peer||!r.id.equals(id)||r.seq!==seq)throw Error('Gateway response mismatch');return r}
+    try{const r=decode(await bounded(peer.request(encode(op,id,seq,body,end))));if(client.getPeer(route)!==peer||!r.id.equals(id)||r.seq!==seq||auth&&op!==CLOSE&&!await auth.permitted(selected))throw Error('Gateway response mismatch');return r}
     finally{requesting=false}
    }
    try{
     // Do not dial a different gateway or fall back to direct browsing.
+    if(auth){selected=await auth.find();peer=selected.peer;route=selected.from}
     const until=now()+15000
-    while(!done&&now()<until){peer=client.getPeer(gateway);if(peer?.connected)break;await delay(100)}
+    while(!auth&&!done&&now()<until){peer=client.getPeer(route);if(peer?.connected)break;await delay(100)}
     if(done||!peer?.connected)throw Error('Gateway unavailable')
-    const r=await request(OPEN,Buffer.from(authority),false)
+    let r=await request(OPEN,Buffer.from(authority),false)
+    // A cached authenticated session may have been revoked since its last
+    // use, then granted again. One explicit reauthentication is safe; no
+    // policy/egress denial is retried and no unrelated owner is selected.
+    if(auth&&r.op===REAUTH&&!done&&!closed){
+     auth.invalidate(selected);selected=await auth.find();peer=selected.peer;route=selected.from;id=randomBytes(16)
+     r=await request(OPEN,Buffer.from(authority),false)
+    }
     if(r.op!==OK||r.body.length||r.end)throw Error('Gateway denied')
     accepted=true
     const input=queue(socket,()=>{done=true});input.push(head)
@@ -182,17 +202,17 @@ export async function proxyGatewayCore({session,stars,allowLoopback=false,gatewa
      if(body.length){bytes+=body.length;last=now()}
      if(bytes>MAX_STREAM_BYTES)throw Error('Gateway quota exceeded')
      seq++;const r=await request(PUMP,body,end&&!clientEnd);clientEnd ||= end
-     if(r.op!==DATA)throw Error('Gateway denied')
+     if(r.op!==DATA){if(r.op===REAUTH)auth?.invalidate(selected);throw Error('Gateway denied')}
      if(r.body.length){bytes+=r.body.length;if(bytes>MAX_STREAM_BYTES)throw Error('Gateway quota exceeded');last=now();await write(socket,r.body)}
      if(r.end){socket.end();break}
      if(!body.length&&!r.body.length)await delay(100)
     }
    }catch{if(!accepted)respond(socket,'502 Bad Gateway')}
-   finally{if(accepted&&!requesting&&peer?.connected&&client.getPeer(gateway)===peer){seq++;await request(CLOSE).catch(()=>{})}socket.destroy()}
+   finally{if(accepted&&!requesting&&peer?.connected&&client.getPeer(route)===peer){seq++;await request(CLOSE).catch(()=>{})}socket.destroy()}
   })()
   active.add(task);void task.finally(()=>active.delete(task))
  })
  try{server.listen(port,'127.0.0.1');await once(server,'listening')}
  catch(e){await client.close();throw e}
- return {peerId:session.routingId,port:server.address().port,stats:()=>({streams:active.size}),async close(){if(closed)return;closed=true;for(const socket of sockets)socket.destroy();await client.close();await Promise.allSettled([...active]);await new Promise(resolve=>server.close(resolve))}}
+ return {peerId:session.routingId,port:server.address().port,stats:()=>({streams:active.size}),async close(){if(closed)return;closed=true;auth?.close();for(const socket of sockets)socket.destroy();await client.close();await Promise.allSettled([...active]);await new Promise(resolve=>server.close(resolve))}}
 }
