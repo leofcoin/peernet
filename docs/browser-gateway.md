@@ -1,5 +1,11 @@
 # Experimental Peernet browser gateway
 
+**Draft release candidate 4.3.0-h3.3**: the gateway implementation was
+qualified locally against the installed 0.12.1 Swarm transport; the final
+release must rebase and requalify against the independently published latest
+transport recovery graph before registry publication. This draft is not
+a deployed service.
+
 A volunteer runs a gateway node; an invited user runs their own Peernet client
 node. The client exposes a loopback-only HTTPS CONNECT proxy and opens a
 separate Chromium window, or an optional local Electron browser shell with an
