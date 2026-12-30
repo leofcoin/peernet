@@ -5,10 +5,11 @@ const dataHandler = async (message) => {
 
   try {
     const { data, id, from, peer } = message
+    if (!peer || globalThis.peernet?.connections?.[from] !== peer) return
     const proto = await protoFor(data)
-    peernet._protoHandler({ id, proto }, peernet.connections[from] || peer, from)
+    await peernet._protoHandler({ id, proto }, peer, from)
   } catch (error) {
-    console.error(error)
+    console.error('Rejected malformed Peernet message')
   }
 }
 

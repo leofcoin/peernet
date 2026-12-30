@@ -160,7 +160,10 @@ test('release uses automatic transport without old swarm or native backend copie
   for (const [name, entry] of Object.entries(lock.packages)) {
     assert.ok(!/^(git\+|git:|github:|file:)/.test(entry.resolved ?? ''), name)
   }
-  assert.deepEqual(manifest.files, ['exports', 'docs/automatic-transport.md'])
+  assert.deepEqual(manifest.files, ['exports', 'docs/automatic-transport.md', 'docs/browser-gateway.md', 'gateway-browser'])
+  assert.equal(manifest.bin['peernet-gateway'],'./exports/gateway-cli.js')
+  assert.equal(manifest.exports['./gateway-node'].import,'./exports/gateway-node.js')
+  assert.equal(manifest.exports['./gateway-cli'],undefined)
 })
 
 test('browser bundles keep Node-only transport loaders external', async () => {

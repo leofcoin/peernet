@@ -16,6 +16,7 @@ import { createSaveSink, pickFile, pickFiles } from './file-picker.js'
 import type { TorrentAdapter, TorrentSource } from './torrent-adapter.js'
 import { PeernetArchiveMode, type ArchiveModeOptions } from './archive.js'
 import { discoveryOptions } from './discovery-options.js'
+import type {NodeGatewayOptions,NodeGatewayHandle} from './gateway-node.js'
 import { createPqSession, isPqSession, validateSessionSecurity } from './session-security.js'
 export { createNetwork, PEERNET_APP_ID } from './discovery-options.js'
 
@@ -85,6 +86,11 @@ export default class Peernet {
   autoStart: boolean = true
   #starting: boolean = false
   #started: boolean = false
+  #closing=false
+  #browserGateway?:NodeGatewayHandle
+  #gatewayStarting?:Promise<NodeGatewayHandle>
+  #gatewayStopping?:Promise<void>
+  #closeTask?:Promise<void>
   requestProtos = Object.create(null)
   _messageHandler: MessageHandler
   _peerHandler: PeerDiscovery
@@ -337,6 +343,7 @@ export default class Peernet {
   }
 
   async start() {
+    if(this.#closing)throw Error('Peernet node is closed')
     if (this.#starting || this.#started) return
 
     this.#starting = true
@@ -356,6 +363,51 @@ export default class Peernet {
       await (this.client as any).ready
       this.#started = true
     } finally { this.#starting = false }
+  }
+
+  /** Public invitation ID for the running native node's independent gateway
+   * identity. Never uses the wallet seed. */
+  async browserGatewayPeerId(){
+    if(!this.#started||this.#closing)throw Error('Start the native Peernet node first')
+    const {peernetGatewayPeerId}=await import('./gateway-node.js')
+    return peernetGatewayPeerId(this.root)
+  }
+  /** Turn the plain running node into an opt-in client or volunteer exit.
+   * The role uses a separate required-PQ Swarm application session. */
+  async startBrowserGateway(options:Omit<Extract<NodeGatewayOptions,{mode:'client'}>,'stars'>&{stars?:string[]}|Omit<Extract<NodeGatewayOptions,{mode:'exit'}>,'stars'>&{stars?:string[]}){
+    if(!this.#started||this.#closing||this.#browserGateway||this.#gatewayStarting||this.#gatewayStopping)throw Error('A running native Peernet node with no active gateway role is required')
+    const pending=(async()=>{
+      const {startPeernetBrowserGateway}=await import('./gateway-node.js')
+      const gateway=await startPeernetBrowserGateway(this.root,{...options,stars:options.stars??this.stars} as NodeGatewayOptions)
+      if(this.#closing){await gateway.close();throw Error('Node is closing')}
+      this.#browserGateway=gateway
+      return gateway
+    })()
+    this.#gatewayStarting=pending
+    try{const gateway=await pending;return Object.freeze({...gateway,close:()=>this.stopBrowserGateway()})}finally{this.#gatewayStarting=undefined}
+  }
+  async stopBrowserGateway(){
+    if(this.#gatewayStopping)return this.#gatewayStopping
+    const pending=(async()=>{
+      await this.#gatewayStarting?.catch(()=>undefined)
+      const gateway=this.#browserGateway;this.#browserGateway=undefined
+      await gateway?.close()
+    })()
+    this.#gatewayStopping=pending
+    try{await pending}finally{this.#gatewayStopping=undefined}
+  }
+  /** Host shutdown owns the optional gateway/browser, then ordinary transport. */
+  async close(){
+    if(this.#closeTask)return this.#closeTask
+    this.#closing=true
+    const pending=(async()=>{try{await this.stopBrowserGateway()}finally{
+      pubsub.unsubscribe('peer:data',dataHandler)
+      this.#replicationUnsubscribe?.()
+      await this.client?.close()
+      this.#started=false
+    }})()
+    this.#closeTask=pending
+    return pending
   }
 
   // todo: remove, handled in swarm now

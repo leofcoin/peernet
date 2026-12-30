@@ -72,6 +72,22 @@
       "import": "./exports/browser/prompts/password.js",
       "types": "./exports/types/prompts/password/browser.d.ts"
     },
+    "./gateway-node": {
+      "import": "./exports/gateway-node.js",
+      "types": "./exports/types/gateway-node.d.ts"
+    },
+    "./gateway-node.js": {
+      "import": "./exports/gateway-node.js",
+      "types": "./exports/types/gateway-node.d.ts"
+    },
+    "./gateway": {
+      "import": "./exports/gateway.js",
+      "types": "./exports/types/gateway.d.ts"
+    },
+    "./gateway.js": {
+      "import": "./exports/gateway.js",
+      "types": "./exports/types/gateway.d.ts"
+    },
     "./identity": {
       "import": "./exports/identity.js",
       "types": "./exports/types/identity.d.ts"
@@ -109,15 +125,18 @@
   },
   "files": [
     "exports",
-    "docs/automatic-transport.md"
+    "docs/automatic-transport.md",
+    "docs/browser-gateway.md",
+    "gateway-browser"
   ],
   "scripts": {
     "build": "rollup -c",
     "watch": "rollup -c -w",
-    "test": "node --test test/peernet.test.js test/file-transfer.test.js test/archive.test.js test/app-kit.test.js test/discovery-options.test.js test/browser-crypto.test.js test/migrate-v3-identity.test.js",
+    "test": "node --test test/peernet.test.js test/file-transfer.test.js test/archive.test.js test/app-kit.test.js test/discovery-options.test.js test/browser-crypto.test.js test/migrate-v3-identity.test.js test/browser-gateway.test.js",
     "test:package": "node test/standalone-install.js",
     "server": "discovery-swarm-webrtc --port=4000",
-    "demo": "jsproject --serve ./ --port 6868"
+    "demo": "jsproject --serve ./ --port 6868",
+    "test:gateway": "node --test test/browser-gateway.test.js"
   },
   "keywords": [],
   "author": "",
@@ -150,5 +169,8 @@
     "rollup": "^4.68.3",
     "rollup-plugin-esbuild": "^6.2.1",
     "typescript": "^7.0.2"
+  },
+  "bin": {
+    "peernet-gateway": "./exports/gateway-cli.js"
   }
 }
