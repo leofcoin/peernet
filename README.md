@@ -544,3 +544,7 @@ protocol and does not migrate incompatible chain history.
 ## License
 
 MIT
+
+### Experimental browser gateway
+
+Run your own invited, opt-in HTTPS browser gateway over required-PQ Peernet sessions. See [the native gateway guide](docs/browser-gateway.md) for the CLI, isolated Chromium and optional embedded Electron browser, limits and tests.

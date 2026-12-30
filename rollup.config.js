@@ -34,6 +34,11 @@ const browserSession = {
       return "export function createPqSessionIdentity(){throw new Error('PQ provider unavailable')} export const createPqSessionProvider = createPqSessionIdentity"
   }
 }
+const browserGatewayStub = {
+  name:'native-gateway-only',
+  resolveId(id){if(id==='./gateway-node.js')return '\0native-gateway-unavailable'},
+  load(id){if(id==='\0native-gateway-unavailable')return "const unavailable=()=>{throw new Error('Browser gateway requires a native Peernet node')};export const peernetGatewayPeerId=unavailable;export const startPeernetBrowserGateway=unavailable"}
+}
 const browserCrypto = {name:'browser-wallet-crypto',resolveId(id) {
   if (id === 'crypto' || id === 'node:crypto') return fileURLToPath(new URL('./src/browser-crypto.ts',import.meta.url))
 }}
@@ -120,6 +125,7 @@ const runtimeFirstExports = ({ exportsDir = 'exports', declarationsDir = 'export
 
     for (const runtimeFile of runtimeFiles) {
       const runtimeKey = runtimeFile.slice(0, -'.js'.length)
+      if (runtimeKey === 'gateway-cli') continue // executable only; importing must never launch a process
       const exportKey = `./${runtimeKey}`
       const exportJsKey = `./${runtimeKey}.js`
       const importPath = `./${exportsDir}/${runtimeFile}`
@@ -157,6 +163,7 @@ export default [
     },
     plugins: [
       browserCrypto,
+      browserGatewayStub,
       browserSession,
       ...localSwarmBrowser,
       typescriptExtensionResolver,
@@ -175,7 +182,7 @@ export default [
     ]
   },
   {
-    input: ['./src/peernet.ts', './src/identity.ts', './src/app-kit.ts', './node_modules/@leofcoin/storage/exports/store.js'],
+    input: ['./src/peernet.ts', './src/identity.ts', './src/app-kit.ts', './src/gateway.ts', './src/gateway-node.ts', './src/gateway-cli.ts', './node_modules/@leofcoin/storage/exports/store.js'],
     output: {
       format: 'es',
       dir: 'exports',

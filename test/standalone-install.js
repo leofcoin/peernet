@@ -18,6 +18,9 @@ try {
   const [packed] = JSON.parse(run(npm, ['pack', '--json', '--pack-destination', temporary], project))
   assert.equal(packed.version, manifest.version)
   assert.ok(packed.files.some(file => file.path === 'exports/peernet.js'))
+  assert.ok(packed.files.some(file => file.path === 'exports/gateway-node.js'))
+  assert.ok(packed.files.some(file => file.path === 'exports/gateway-cli.js'))
+  assert.ok(packed.files.some(file => file.path === 'gateway-browser/main.mjs'))
   assert.ok(packed.files.every(file => !/^(?:src|test|node_modules)\//.test(file.path)), 'development files must not be published')
   writeFileSync(join(temporary, 'package.json'), JSON.stringify({ private: true, type: 'module' }))
   // Do not run dependency installation hooks merely to check packaging. Native
@@ -35,6 +38,10 @@ try {
     }
   )
   assert.match(output, /STANDALONE_PEERNET_READY/)
+  const gatewayHelp=run(process.execPath,[join(temporary,'node_modules/@leofcoin/peernet/exports/gateway-cli.js'),'--help'],temporary)
+  assert.match(gatewayHelp,/Peernet opt-in browser gateway/)
+  const gatewayApi=run(process.execPath,['--input-type=module','-e',"import {startNodeBrowserGateway,nodeGatewayPeerId} from '@leofcoin/peernet/gateway-node'; if(typeof startNodeBrowserGateway!=='function'||typeof nodeGatewayPeerId!=='function')process.exit(1); console.log('NATIVE_GATEWAY_API_READY')"],temporary)
+  assert.match(gatewayApi,/NATIVE_GATEWAY_API_READY/)
   const lock = JSON.parse(readFileSync(join(temporary, 'package-lock.json'), 'utf8'))
   for (const [name, entry] of Object.entries(lock.packages)) {
     if (name === 'node_modules/@leofcoin/peernet') continue // the artifact under test
