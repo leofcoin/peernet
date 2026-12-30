@@ -1,10 +1,10 @@
 # Experimental Peernet browser gateway
 
 **Draft release candidate 4.3.0-h3.3**: the gateway implementation was
-qualified locally against the installed 0.12.1 Swarm transport; the final
-release must rebase and requalify against the independently published latest
-transport recovery graph before registry publication. This draft is not
-a deployed service.
+rebased onto the independently published Swarm 0.12.2 recovery graph.
+The gateway remains experimental and requires release qualification and
+independent review before broad public use. This draft is not a deployed
+service.
 
 A volunteer runs a gateway node; an invited user runs their own Peernet client
 node. The client exposes a loopback-only HTTPS CONNECT proxy and opens a
@@ -62,7 +62,7 @@ ledger consensus. A browser-only node cannot host native egress.
 The commands below are a technical fixture/operator smoke path, not a second
 manual node required for everyday use.
 
-Requires Node.js 24.15+ (the exact Swarm 0.12.1 dependency), and a compatible
+Requires Node.js 24.15+ (the exact Swarm 0.12.2 dependency), and a compatible
 Star with discovery protocol v3. From this checkout:
 
 ```sh
