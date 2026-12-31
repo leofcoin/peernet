@@ -19,6 +19,7 @@ const MAX_STREAMS=24,PER_PEER=8,MAX_STREAM_BYTES=32*1024*1024,MAX_PEER_BYTES=128
 const IDLE=60000,LIFETIME=20*60*1000,TIMEOUT=10000,MAX_ALLOW=32
 export const validPeer=id=>typeof id==='string'&&/^pq-peer1:[0-9a-f]{128}$/.test(id)
 const now=()=>performance.now()
+class GatewayTransportError extends Error {}
 function encode(op,id,seq,body=new Uint8Array(),end=false){
  if(!(id instanceof Uint8Array)||id.length!==16||!Number.isInteger(seq)||seq<0||seq>0xffffffff||body.length>CHUNK)throw Error('Invalid gateway frame')
  const out=Buffer.alloc(HEADER+body.length);MAGIC.copy(out);out[4]=op;Buffer.from(id).copy(out,5);out.writeUInt32BE(seq,21);out[25]=end?1:0;out.set(body,HEADER);return out
@@ -157,7 +158,19 @@ export async function proxyGatewayCore({session,stars,allowLoopback=false,gatewa
  else if(!validPeer(gateway)||gateway===session.routingId)throw Error('Explicit authenticated gateway ID required')
  if(!Number.isInteger(port)||port<0||port>65535)throw Error('Valid local port required')
  const client=await openGatewayLink({session,stars,allowLoopback,contractAccess}),sockets=new Set(),active=new Set()
- let closed=false
+ let closed=false,recovery,recoveryAt=0
+ // This is the dedicated gateway application session, never the ordinary
+ // node's chain/validator transport. A failed connected Swarm peer does not
+ // immediately rediscover on destroy alone. Serialize one bounded rejoin;
+ // it cannot carry old wallet authorization or accepted TLS bytes forward.
+ const recover=()=>{
+  if(closed)return Promise.reject(Error('Gateway closed'))
+  if(recovery)return recovery
+  if(now()<recoveryAt)return Promise.reject(Error('Gateway recovery cooling down'))
+  recoveryAt=now()+1000
+  recovery=bounded(client.reinit(),20000).finally(()=>{recovery=undefined})
+  return recovery
+ }
  const auth=contractAccess?clientContractAuth({access:contractAccess,localPeer:session.routingId,client,encode,decode}):null
  const respond=(socket,status)=>{if(!socket.destroyed)socket.end('HTTP/1.1 '+status+'\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')}
  const server=createServer({maxHeaderSize:8192,requestTimeout:10000,headersTimeout:10000},(_req,res)=>{res.writeHead(405,{'Connection':'close','Content-Length':'0'});res.end()})
@@ -172,19 +185,40 @@ export async function proxyGatewayCore({session,stars,allowLoopback=false,gatewa
   const task=(async()=>{
    let accepted=false,peer,selected,route=gateway,seq=0,done=false,requesting=false,id=randomBytes(16);const start=now();let last=start,bytes=0
    socket.once('close',()=>{done=true})
+   const failedTransport=op=>{
+    // Best-effort cleanup of an already-ended stream must not disrupt other
+    // healthy tunnels. A future real OPEN/PUMP will recover if still broken.
+    if(op!==CLOSE){auth?.invalidate(selected);if(peer&&client.getPeer(route)===peer)void recover().catch(()=>{})}
+    return new GatewayTransportError('Authenticated gateway transport failed')
+   }
    const request=async(op,body,end)=>{
-    if(!peer?.connected||client.getPeer(route)!==peer||auth&&op!==CLOSE&&!await auth.permitted(selected)){auth?.invalidate(selected);throw Error('Authenticated gateway disconnected or authorization expired')}
+    if(!peer?.connected||client.getPeer(route)!==peer)throw failedTransport(op)
+    if(auth&&op!==CLOSE&&!await auth.permitted(selected)){auth.invalidate(selected);throw Error('Gateway authorization expired')}
     requesting=true
-    try{const r=decode(await bounded(peer.request(encode(op,id,seq,body,end))));if(client.getPeer(route)!==peer||!r.id.equals(id)||r.seq!==seq||auth&&op!==CLOSE&&!await auth.permitted(selected))throw Error('Gateway response mismatch');return r}
-    finally{requesting=false}
+    try{
+     let raw;try{raw=await bounded(peer.request(encode(op,id,seq,body,end)))}catch{throw failedTransport(op)}
+     if(client.getPeer(route)!==peer)throw failedTransport(op)
+     const r=decode(raw);if(!r.id.equals(id)||r.seq!==seq)throw Error('Gateway response mismatch')
+     if(auth&&op!==CLOSE&&!await auth.permitted(selected)){auth.invalidate(selected);throw Error('Gateway authorization expired')}
+     return r
+    }finally{requesting=false}
    }
    try{
     // Do not dial a different gateway or fall back to direct browsing.
-    if(auth){selected=await auth.find();peer=selected.peer;route=selected.from}
-    const until=now()+15000
-    while(!auth&&!done&&now()<until){peer=client.getPeer(route);if(peer?.connected)break;await delay(100)}
-    if(done||!peer?.connected)throw Error('Gateway unavailable')
-    let r=await request(OPEN,Buffer.from(authority),false)
+    const select=async()=>{
+     if(recovery)await recovery
+     if(auth){selected=await auth.find();peer=selected.peer;route=selected.from}
+     else{const until=now()+15000;while(!done&&!closed&&now()<until){peer=client.getPeer(route);if(peer?.connected)break;await delay(100)}}
+     if(done||closed||!peer?.connected)throw Error('Gateway unavailable')
+    }
+    await select()
+    let r
+    try{r=await request(OPEN,Buffer.from(authority),false)}catch(error){
+     // Only transport failure before 200/TLS; new stream and fresh same-owner
+     // authentication. Never retry a policy denial or forward TLS twice.
+     if(!(error instanceof GatewayTransportError)||done||closed)throw error
+     await select();id=randomBytes(16);r=await request(OPEN,Buffer.from(authority),false)
+    }
     // A cached authenticated session may have been revoked since its last
     // use, then granted again. One explicit reauthentication is safe; no
     // policy/egress denial is retried and no unrelated owner is selected.
@@ -214,5 +248,5 @@ export async function proxyGatewayCore({session,stars,allowLoopback=false,gatewa
  })
  try{server.listen(port,'127.0.0.1');await once(server,'listening')}
  catch(e){await client.close();throw e}
- return {peerId:session.routingId,port:server.address().port,stats:()=>({streams:active.size}),async close(){if(closed)return;closed=true;auth?.close();for(const socket of sockets)socket.destroy();await client.close();await Promise.allSettled([...active]);await new Promise(resolve=>server.close(resolve))}}
+ return {peerId:session.routingId,port:server.address().port,stats:()=>({streams:active.size}),async close(){if(closed)return;closed=true;auth?.close();for(const socket of sockets)socket.destroy();const pendingRecovery=recovery;await client.close();if(pendingRecovery){await pendingRecovery.catch(()=>{});await client.close()}await Promise.allSettled([...active]);await new Promise(resolve=>server.close(resolve))}}
 }

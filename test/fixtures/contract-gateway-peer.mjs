@@ -1,5 +1,6 @@
 /** Synthetic contract snapshots and genuine ML-DSA-87 wallet proofs; no
  * production chain or credentials. Only the test exit injects local egress. */
+import Client from '@netpeer/swarm/client'
 import {ml_dsa87} from '@noble/post-quantum/ml-dsa.js'
 import {createPqSessionIdentity,createPqSessionProvider} from '@netpeer/swarm/pq-session'
 import {serveGatewayCore} from '../../src/gateway-core.js'
@@ -36,7 +37,14 @@ const access={owner,chainId:variant==='wrong-namespace'?'lfc-pq-research-h3:chai
  },
  async stillAllowed(account){if(hang)return new Promise(()=>{});return fresh&&grant&&(account===good||role==='client'&&variant==='blocked'&&account===blocked)}
 }
-let handle
+let handle,selectedTestPeer
+// Opt-in deterministic stale datachannel fixture. The real authenticated
+// Swarm connection initially works; only its request path becomes broken
+// while connected still reads true. Production gateway source is unmodified.
+if(role==='client'&&process.env.CONTRACT_TEST_STALE_TRANSPORT==='1'){
+ const getPeer=Client.prototype.getPeer
+ Client.prototype.getPeer=function(id){const peer=getPeer.call(this,id);if(peer?.connected)selectedTestPeer=peer;return peer}
+}
 const start=async()=>{
  if(role==='exit')return serveGatewayCore({session,stars:[process.env.CONTRACT_STAR],contractAccess:access,allowLoopback:true},
   authority=>resolvePublic443(authority,async(host)=>{if(host!=='example.org.')throw Error('Synthetic host only');return [{address:'93.184.216.34',family:4}]}),
@@ -49,6 +57,7 @@ process.send({ready:true,port:handle.port})
 process.on('message',async m=>{
  try{
   if(m.op==='state'){if(m.fresh!==undefined)fresh=m.fresh;if(m.grant!==undefined)grant=m.grant;if(m.hang!==undefined)hang=m.hang}
+  else if(m.op==='break-transport'&&process.env.CONTRACT_TEST_STALE_TRANSPORT==='1'){if(!selectedTestPeer?.connected)throw Error('Missing established client peer');selectedTestPeer.request=async()=>{throw Error('datachannel is not open')}}
   else if(m.op==='restart'){await handle.close();handle=await start()}
   else if(m.op==='stats'){process.send({id:m.id,result:handle.stats()});return}
   process.send({id:m.id,result:{port:handle.port}})

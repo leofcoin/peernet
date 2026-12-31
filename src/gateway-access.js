@@ -108,7 +108,9 @@ export function clientContractAuth({access,localPeer,client,encode,decode}){
   if(!current(from,peer))throw Error('Gateway peer unavailable')
   const id=randomBytes(16),challenge=randomBytes(CHALLENGE)
   const request=async(op,body)=>{
-   const r=decode(await bounded(()=>peer.request(encode(op,id,0,body,false))))
+   let raw
+   try{raw=await bounded(()=>peer.request(encode(op,id,0,body,false)))}catch(error){if(client.getPeer(from)===peer)try{peer.destroy?.()}catch{};throw error}
+   const r=decode(raw)
    if(!current(from,peer)||!r.id.equals(id)||r.seq!==0||r.end)throw Error('Gateway challenge mismatch')
    return r
   }
