@@ -145,7 +145,7 @@
   "dependencies": {
     "@leofcoin/codec-format-interface": "^2.1.1",
     "@leofcoin/codecs": "^1.1.5",
-    "@leofcoin/generate-account": "^2.1.0",
+    "@leofcoin/generate-account": "2.1.1",
     "@leofcoin/identity-utils": "^1.0.2",
     "@leofcoin/multi-wallet": "^5.0.0",
     "@leofcoin/storage": "^3.5.40",

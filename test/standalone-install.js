@@ -43,6 +43,8 @@ try {
   const gatewayApi=run(process.execPath,['--input-type=module','-e',"import {startNodeBrowserGateway,nodeGatewayPeerId} from '@leofcoin/peernet/gateway-node'; if(typeof startNodeBrowserGateway!=='function'||typeof nodeGatewayPeerId!=='function')process.exit(1); console.log('NATIVE_GATEWAY_API_READY')"],temporary)
   assert.match(gatewayApi,/NATIVE_GATEWAY_API_READY/)
   const lock = JSON.parse(readFileSync(join(temporary, 'package-lock.json'), 'utf8'))
+  assert.equal(lock.packages['node_modules/@leofcoin/generate-account'].version, manifest.dependencies['@leofcoin/generate-account'])
+  assert.equal(JSON.parse(run(npm, ['audit', '--omit=dev', '--json'], temporary)).metadata.vulnerabilities.total, 0, 'standalone runtime must have no known production advisories')
   for (const [name, entry] of Object.entries(lock.packages)) {
     if (name === 'node_modules/@leofcoin/peernet') continue // the artifact under test
     assert.ok(!/^(git\+|git:|github:|file:)/.test(entry.resolved ?? ''), name)
