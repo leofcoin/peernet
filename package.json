@@ -1,6 +1,6 @@
 {
   "name": "@leofcoin/peernet",
-  "version": "4.3.0-h3.4",
+  "version": "4.3.0-h3.5",
   "description": "",
   "repository": {
     "type": "git",
@@ -132,11 +132,11 @@
   "scripts": {
     "build": "rollup -c",
     "watch": "rollup -c -w",
-    "test": "node --test test/peernet.test.js test/file-transfer.test.js test/archive.test.js test/app-kit.test.js test/discovery-options.test.js test/browser-crypto.test.js test/migrate-v3-identity.test.js test/browser-gateway.test.js test/contract-gateway.test.js",
+    "test": "node --test test/peernet.test.js test/file-transfer.test.js test/archive.test.js test/app-kit.test.js test/discovery-options.test.js test/browser-crypto.test.js test/migrate-v3-identity.test.js test/browser-gateway.test.js test/contract-gateway.test.js test/gateway-recovery.test.js",
     "test:package": "node test/standalone-install.js",
     "server": "discovery-swarm-webrtc --port=4000",
     "demo": "jsproject --serve ./ --port 6868",
-    "test:gateway": "node --test test/browser-gateway.test.js test/contract-gateway.test.js"
+    "test:gateway": "node --test test/browser-gateway.test.js test/contract-gateway.test.js test/gateway-recovery.test.js"
   },
   "keywords": [],
   "author": "",
